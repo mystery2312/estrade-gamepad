@@ -84,12 +84,12 @@ switch ($Action) {
             Set-ViGEmBus $false
             [EstradeDevice]::Create($HardwareId, '4d36e97d-e325-11ce-bfc1-08002be10318', 'ESTRADEGAMEPAD')
             $reboot = [EstradeDevice]::Update($HardwareId, $inf)
-            $d = Get-Devices $HardwareId
+            $d = @(Get-Devices $HardwareId)
             if ($d.Count -ne 1 -or ($d[0].ConfigManagerErrorCode -ne 0 -and -not $reboot)) { throw "Windows did not start the driver (code $($d[0].ConfigManagerErrorCode))." }
         }
         catch { $e = $_; try { Remove-Driver } catch { }; try { Set-ViGEmBus $true } catch { }; throw $e }
         if ($reboot) { 'restart' } else { 'ok' }
     }
     'remove' { Remove-Driver; Set-ViGEmBus $true; 'ok' }
-    'state' { $d = Get-Devices $HardwareId; if (-not $d.Count) { 'absent' } elseif ($d[0].ConfigManagerErrorCode) { "error $($d[0].ConfigManagerErrorCode)" } else { 'ok' } }
+    'state' { $d = @(Get-Devices $HardwareId); if (-not $d.Count) { 'absent' } elseif ($d[0].ConfigManagerErrorCode) { "error $($d[0].ConfigManagerErrorCode)" } else { 'ok' } }
 }

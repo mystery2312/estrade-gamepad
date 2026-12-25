@@ -8,13 +8,9 @@ on:
 permissions:
   contents: read
 jobs:
-  driver:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 15
     defaults:
       run:
         shell: powershell
@@ -26,21 +22,37 @@ jobs:
         run: ./out/tests/logic.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: EstradeGamepad-${{ matrix.os }}
+          name: EstradeGamepad
           path: out/package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tests
+          path: out/tests
+  try:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/download-artifact@v4
       - name: Install, as a user would
         run: |
-          Copy-Item out/package out/try -Recurse
-          ./out/try/driver.ps1 install
-          ./out/try/driver.ps1 state
+          ./EstradeGamepad/driver.ps1 install
+          ./EstradeGamepad/driver.ps1 state
           if (Get-ChildItem Cert:\LocalMachine\My | Where-Object Subject -like '*Estrade*') { throw 'The private key is still there.' }
       - name: Real controllers, seen by XInput
-        run: ./out/tests/windows.exe; exit $LASTEXITCODE
+        run: ./tests/windows.exe; exit $LASTEXITCODE
       - name: Remove
         run: |
-          ./out/try/driver.ps1 remove
+          ./EstradeGamepad/driver.ps1 remove
           $left = @(Get-ChildItem Cert:\LocalMachine\Root, Cert:\LocalMachine\TrustedPublisher | Where-Object Subject -like '*Estrade*').Count
-          if ($left -or (./out/try/driver.ps1 state) -ne 'absent') { throw 'Something was left behind.' }
+          if ($left -or (./EstradeGamepad/driver.ps1 state) -ne 'absent') { throw 'Something was left behind.' }
       - name: What Windows says
         if: failure()
         run: |
