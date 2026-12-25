@@ -191,8 +191,8 @@ input_report encode(const xusb_report &in) {
 bool decode(const std::uint8_t *data, std::size_t size, rumble *out) {
   if (!data || !out || size < sizeof(output_report) || data[0] != k_output_id) return false;
   // 1: enable mask, 4: large (left) motor, 5: small (right) motor. A motor left out of the mask is silent.
-  out->large = data[1] & 0x08 ? from_percent(data[4]) : std::uint8_t {0};
-  out->small = data[1] & 0x04 ? from_percent(data[5]) : std::uint8_t {0};
+  out->heavy = data[1] & 0x08 ? from_percent(data[4]) : std::uint8_t {0};
+  out->light = data[1] & 0x04 ? from_percent(data[5]) : std::uint8_t {0};
   return true;
 }
 

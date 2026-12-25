@@ -127,7 +127,7 @@ void on_get_input(PVOID context, VHFOPERATIONHANDLE operation, PVOID, PHID_XFER_
 void complete_notification(WDFREQUEST request, ULONG serial, rumble motors) {
   notification *out = nullptr;
   NTSTATUS status = WdfRequestRetrieveOutputBuffer(request, sizeof(notification), reinterpret_cast<PVOID *>(&out), nullptr);
-  if (NT_SUCCESS(status)) *out = {sizeof(notification), serial, motors.large, motors.small, static_cast<std::uint8_t>(serial - 1)};
+  if (NT_SUCCESS(status)) *out = {sizeof(notification), serial, motors.heavy, motors.light, static_cast<std::uint8_t>(serial - 1)};
   WdfRequestCompleteWithInformation(request, status, NT_SUCCESS(status) ? sizeof(notification) : 0);
 }
 
@@ -151,7 +151,7 @@ void on_write(PVOID context, VHFOPERATIONHANDLE operation, PVOID, PHID_XFER_PACK
   if (ok) {
     {
       state_guard lock(s->parent);
-      if (motors.large != s->motors.large || motors.small != s->motors.small) {
+      if (motors.heavy != s->motors.heavy || motors.light != s->motors.light) {
         s->motors = motors;
         s->motors_new = true;
       }

@@ -26,7 +26,7 @@ struct output_report {
 #pragma pack(pop)
 static_assert(sizeof(input_report) == 17 && sizeof(output_report) == 9);
 
-struct rumble { std::uint8_t large, small; };
+struct rumble { std::uint8_t heavy, light; };
 
 extern const std::uint8_t k_descriptor[];
 extern const std::size_t k_descriptor_size;

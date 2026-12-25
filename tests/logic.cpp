@@ -32,8 +32,8 @@ int main() {
 
   rumble m {};
   const std::uint8_t both[9] = {3, 0x0F, 0, 0, 100, 50, 255, 0, 0}, left[9] = {3, 0x08, 0, 0, 200, 50, 0, 0, 0}, other[9] = {4};
-  check(decode(both, 9, &m) && m.large == 255 && m.small == 127, "rumble");
-  check(decode(left, 9, &m) && m.large == 255 && m.small == 0, "motor left out, value out of range");
+  check(decode(both, 9, &m) && m.heavy == 255 && m.light == 127, "rumble");
+  check(decode(left, 9, &m) && m.heavy == 255 && m.light == 0, "motor left out, value out of range");
   check(!decode(other, 9, &m) && !decode(both, 8, &m) && !decode(nullptr, 9, &m), "foreign or short report refused");
 
   // Declared report sizes against the structures: walk the descriptor
