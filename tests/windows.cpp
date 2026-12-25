@@ -3,12 +3,17 @@
 #include <windows.h>
 #include <Xinput.h>
 #include <ViGEm/Client.h>
+#include <cfgmgr32.h>
+#include <hidsdi.h>
+#include "xbox.h"
 
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <string>
+#include <vector>
 
 static int bad = 0;
 static void check(bool ok, const char *what) { std::printf("%s %s\n", ok ? "ok  " : "FAIL", what); std::fflush(stdout); bad += !ok; }
@@ -22,6 +27,64 @@ static bool close(int a, int b, int by) { return std::abs(a - b) <= by; }
 
 static std::atomic<int> large {-1}, small_ {-1};
 static VOID CALLBACK on_rumble(PVIGEM_CLIENT, PVIGEM_TARGET, UCHAR l, UCHAR s, UCHAR, LPVOID) { large = l; small_ = s; }
+
+// Windows Server ships without xinputhid.sys, so XInput sees no controller there: read the HID device itself.
+static std::vector<std::wstring> pads() {
+  GUID hid; HidD_GetHidGuid(&hid);
+  ULONG n = 0; std::vector<std::wstring> out;
+  if (CM_Get_Device_Interface_List_SizeW(&n, &hid, nullptr, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS || n < 2) return out;
+  std::vector<wchar_t> all(n);
+  if (CM_Get_Device_Interface_ListW(&hid, nullptr, all.data(), n, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS) return out;
+  for (const wchar_t *p = all.data(); *p; p += wcslen(p) + 1) {
+    std::wstring s = p; for (auto &c : s) c = towlower(c);
+    if (s.find(L"vid_045e&pid_0b12") != std::wstring::npos) out.push_back(p);
+  }
+  return out;
+}
+static bool xbox_driver() {
+  wchar_t f[MAX_PATH]; GetSystemDirectoryW(f, MAX_PATH); wcscat_s(f, L"\\DriverStore\\FileRepository\\xinputhid.inf_*");
+  WIN32_FIND_DATAW d; HANDLE h = FindFirstFileW(f, &d); if (h == INVALID_HANDLE_VALUE) return false; FindClose(h); return true;
+}
+static int as_hid(PVIGEM_CLIENT client, PVIGEM_TARGET a, PVIGEM_TARGET b) {
+  std::printf("     no Xbox driver on this Windows, reading HID reports\n");
+  if (!wait(20000, [] { return pads().size() == 1; })) { check(false, "Windows lists it"); return bad; }
+  check(true, "Windows lists it");
+  HANDLE f = INVALID_HANDLE_VALUE;
+  wait(5000, [&] { f = CreateFileW(pads()[0].c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr); return f != INVALID_HANDLE_VALUE; });
+  check(f != INVALID_HANDLE_VALUE, "it opens"); if (f == INVALID_HANDLE_VALUE) return bad;
+  HIDD_ATTRIBUTES at {sizeof(at)}; HidD_GetAttributes(f, &at);
+  check(at.VendorID == 0x045E && at.ProductID == 0x0B12, "Xbox identity");
+  OVERLAPPED o {}, w {}; o.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr); w.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  auto arrives = [&](const XUSB_REPORT &r) {
+    estrade::xusb_report x; static_assert(sizeof(x) == sizeof(r)); std::memcpy(&x, &r, sizeof(x));
+    const auto want = estrade::encode(x);
+    for (const auto end = GetTickCount64() + 1000; GetTickCount64() < end;) {
+      BYTE got[64] {}; DWORD n = 0;
+      if (!ReadFile(f, got, sizeof(want), nullptr, &o) && GetLastError() != ERROR_IO_PENDING) return false;
+      if (WaitForSingleObject(o.hEvent, 1000) != WAIT_OBJECT_0) { CancelIo(f); GetOverlappedResult(f, &o, &n, TRUE); return false; }
+      if (GetOverlappedResult(f, &o, &n, FALSE) && n == sizeof(want) && !std::memcmp(got, &want, n)) return true;
+    }
+    return false;
+  };
+  XUSB_REPORT r; bool ok = true;
+  for (int bit : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15}) { XUSB_REPORT_INIT(&r); r.wButtons = static_cast<USHORT>(1u << bit); vigem_target_x360_update(client, a, r); ok &= arrives(r); }
+  check(ok, "every button");
+  XUSB_REPORT_INIT(&r); r.sThumbLX = 32767; r.sThumbLY = -32768; r.sThumbRX = -1234; r.sThumbRY = 20000; r.bLeftTrigger = 255; r.bRightTrigger = 100;
+  vigem_target_x360_update(client, a, r); check(arrives(r), "sticks and triggers");
+  check(VIGEM_SUCCESS(vigem_target_x360_register_notification(client, a, on_rumble, nullptr)), "rumble subscribed");
+  estrade::output_report v {estrade::k_output_id, 0x0F, 0, 0, 100, 50, 255, 0, 0}; DWORD n = 0;
+  const bool sent = WriteFile(f, &v, sizeof(v), nullptr, &w) || GetLastError() == ERROR_IO_PENDING;
+  check(sent && GetOverlappedResult(f, &w, &n, TRUE) && wait(3000, [] { return large == 255 && close(small_, 128, 3); }), "both motors");
+  const VIGEM_ERROR e = vigem_target_add(client, b);
+  check(VIGEM_SUCCESS(e) && wait(20000, [] { return pads().size() == 2; }), "second controller");
+  CloseHandle(f);
+  check(VIGEM_SUCCESS(vigem_target_remove(client, a)) && wait(10000, [] { return pads().size() == 1; }), "first one unplugged, second stays");
+  vigem_disconnect(client);
+  check(wait(10000, [] { return pads().empty(); }), "closing the program unplugs everything");
+  std::printf("%d failed\n", bad); std::fflush(stdout);
+  TerminateProcess(GetCurrentProcess(), bad);
+  return bad;
+}
 
 int main(int argc, char **argv) {
   PVIGEM_CLIENT client = vigem_alloc();
@@ -40,11 +103,8 @@ int main(int argc, char **argv) {
   e = vigem_target_add(client, a);
   check(VIGEM_SUCCESS(e), "first controller added");
   if (!VIGEM_SUCCESS(e)) { std::printf("error %x, %lu\n", e, GetLastError()); return 1; }
-  if (!wait(20000, [] { return count() == 1; })) {
-    check(false, "games see it (XInput)");
-    std::system("powershell -NoProfile -Command \"Get-PnpDevice -PresentOnly | ? InstanceId -match 'VID_045E' | % { $_ | fl InstanceId, FriendlyName, Class, Status, Problem, Service; Get-PnpDeviceProperty $_.InstanceId | ? KeyName -match 'HardwareIds|CompatibleIds|DriverInf|LowerFilters|UpperFilters|Stack|Children' | fl KeyName, Data }\"");
-    return 1;
-  }
+  if (!xbox_driver()) return as_hid(client, a, b);
+  if (!wait(20000, [] { return count() == 1; })) { check(false, "games see it (XInput)"); return 1; }
   check(true, "games see it (XInput)");
   e = vigem_target_add(client, b);
   check(VIGEM_SUCCESS(e) && wait(20000, [] { return count() == 2; }), "second controller");

@@ -9,6 +9,9 @@ permissions:
   contents: read
 jobs:
   build:
+    strategy:
+      matrix:
+        arch: [x64, arm64]
     runs-on: windows-2022
     timeout-minutes: 15
     defaults:
@@ -17,23 +20,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build
-        run: ./tools/build.ps1 -Version "0.1.0.${{ github.run_number }}"
+        run: ./tools/build.ps1 -Version "0.1.0.${{ github.run_number }}" -Arch ${{ matrix.arch }}
       - name: Report translation
+        if: matrix.arch == 'x64'
         run: ./out/tests/logic.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: EstradeGamepad
+          name: EstradeGamepad-${{ matrix.arch }}
           path: out/package
       - uses: actions/upload-artifact@v4
         with:
-          name: tests
+          name: tests-${{ matrix.arch }}
           path: out/tests
   try:
     needs: build
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025]
+        include:  # Windows Server has no Xbox controller driver: there, the controller is read as a plain HID device
+          - { os: windows-2022, arch: x64 }
+          - { os: windows-2025, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     defaults:
@@ -41,6 +48,13 @@ jobs:
         shell: powershell
     steps:
       - uses: actions/download-artifact@v4
+        with:
+          name: EstradeGamepad-${{ matrix.arch }}
+          path: EstradeGamepad
+      - uses: actions/download-artifact@v4
+        with:
+          name: tests-${{ matrix.arch }}
+          path: tests
       - name: Install, as a user would
         run: |
           ./EstradeGamepad/driver.ps1 install
