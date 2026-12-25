@@ -21,7 +21,8 @@ game yet. If a controller misbehaves,
 - Up to 16 controllers (XInput games see four), with rumble. When a program closes or crashes, its controllers go away.
 
 Games see an Xbox Series controller, handled by Windows' own Xbox driver. What it does not do: DualShock 4
-(refused, like a missing feature), 32-bit Windows. ARM is built and tested, but not released yet.
+(refused), 32-bit Windows. **With Sunshine, set `gamepad = x360`**: left on automatic, it asks for a DualShock 4 when the
+player holds a PlayStation controller or one with motion sensors, and does not fall back to Xbox. ARM is built and tested, but not released yet.
 
 ## Install
 

@@ -62,6 +62,15 @@ jobs:
           if (Get-ChildItem Cert:\LocalMachine\My | Where-Object Subject -like '*Estrade*') { throw 'The private key is still there.' }
       - name: Real controllers, seen by XInput
         run: ./tests/windows.exe; exit $LASTEXITCODE
+      - name: Same again as SYSTEM, the account Sunshine runs under
+        run: |
+          $d = (Resolve-Path tests).Path
+          Set-Content "$d\system.cmd" "@echo off`r`n`"$d\windows.exe`" > `"$d\system.txt`" 2>&1`r`necho exit %errorlevel% >> `"$d\system.txt`"" -Encoding Ascii
+          Register-ScheduledTask -TaskName EstradeSystem -Action (New-ScheduledTaskAction -Execute cmd.exe -Argument "/c `"$d\system.cmd`"") -User 'NT AUTHORITY\SYSTEM' -RunLevel Highest | Out-Null
+          Start-ScheduledTask EstradeSystem
+          for ($i = 0; $i -lt 100 -and -not ((Get-Content "$d\system.txt" -ErrorAction SilentlyContinue) -match '^exit '); $i++) { Start-Sleep 1 }
+          $r = Get-Content "$d\system.txt"; $r; Unregister-ScheduledTask EstradeSystem -Confirm:$false
+          if (-not ($r -match '^exit 0')) { throw 'Does not work as SYSTEM.' }
       - name: Speed
         if: matrix.arch == 'arm64'
         run: ./tests/windows.exe speed
