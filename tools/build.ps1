@@ -4,8 +4,7 @@ param([string]$Out = "$PSScriptRoot/../out", [string]$Version = '0.1.0.0')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 $kits = "${env:ProgramFiles(x86)}\Windows Kits\10"
-$sdk = Get-ChildItem "$kits\Include" -Directory | Where-Object { Test-Path "$($_.FullName)\um\vhf.h" } | Sort-Object { [version]$_.Name } | Select-Object -Last 1 -ExpandProperty Name
-Get-ChildItem "$kits\Include" -Directory | ForEach-Object { Write-Host "$($_.Name): $(@(Get-ChildItem $_.FullName -Recurse -Filter vhf*.h | ForEach-Object FullName) -join ' ')" }
+$sdk = Get-ChildItem "$kits\Include" -Directory | Where-Object { Test-Path "$($_.FullName)\shared\vhf.h" } | Sort-Object { [version]$_.Name } | Select-Object -Last 1 -ExpandProperty Name
 if (-not $sdk) { throw 'The Windows Driver Kit is not installed.' }
 $wdf = '2.15'
 if (-not (Test-Path "$kits\Include\wdf\umdf\$wdf\wdf.h")) { throw "UMDF $wdf headers not found." }
