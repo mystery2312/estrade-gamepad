@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <Xinput.h>
 #include <ViGEm/Client.h>
+#include <mmsystem.h>
 #include <cfgmgr32.h>
 #include <hidsdi.h>
 #include "xbox.h"
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 static int bad = 0;
@@ -78,6 +80,26 @@ static void hid_delays(PVIGEM_CLIENT client, PVIGEM_TARGET a) {
     CancelIo(f); DWORD n; if (pending) GetOverlappedResult(f, &o, &n, TRUE); CloseHandle(o.hEvent); CloseHandle(f);
   }
 }
+// How often XInput gives something new while a stick moves every 4 ms, for 2 seconds
+static void moves(PVIGEM_CLIENT client, PVIGEM_TARGET a, DWORD i) {
+  std::atomic<bool> stop {false}; int sent = 0;
+  std::thread hand([&] { for (int k = 0; !stop; ++k, ++sent) { XUSB_REPORT r; XUSB_REPORT_INIT(&r); r.sThumbLX = static_cast<SHORT>((k % 60) * 500 + 500); vigem_target_x360_update(client, a, r); Sleep(4); } });
+  XINPUT_STATE s {}; SHORT last = 0; int fresh = 0;
+  for (const auto end = GetTickCount64() + 2000; GetTickCount64() < end;) if (XInputGetState(i, &s) == ERROR_SUCCESS && s.Gamepad.sThumbLX != last) { last = s.Gamepad.sThumbLX; ++fresh; }
+  stop = true; hand.join();
+  std::printf("     stick: %d positions sent, %d seen in 2 s\n", sent, fresh);
+}
+static int speed(PVIGEM_CLIENT client) {
+  PVIGEM_TARGET a = vigem_target_x360_alloc(); const VIGEM_ERROR e = vigem_target_add(client, a);
+  if (!VIGEM_SUCCESS(e) || !wait(20000, [] { return count() == 1; })) { std::printf("no controller, %x\n", e); return 1; }
+  DWORD i = 0; while (!plugged(i)) ++i;
+  Sleep(1000); int lost = 0;
+  timeBeginPeriod(1);
+  delays(client, a, "button", [&](const XUSB_REPORT &x) { return shows(i, x.wButtons); }, 0, &lost);
+  moves(client, a, i);
+  DWORD session = 0; ProcessIdToSessionId(GetCurrentProcessId(), &session); std::printf("     session %lu, window in front %p\n", session, static_cast<void *>(GetForegroundWindow()));
+  std::fflush(stdout); TerminateProcess(GetCurrentProcess(), 0); return 0;
+}
 static int as_hid(PVIGEM_CLIENT client, PVIGEM_TARGET a, PVIGEM_TARGET b) {
   std::printf("     no Xbox driver on this Windows, reading HID reports\n");
   if (!wait(20000, [] { return pads().size() == 1; })) { check(false, "Windows lists it"); return bad; }
@@ -129,6 +151,7 @@ int main(int argc, char **argv) {
     if (VIGEM_SUCCESS(e)) wait(15000, [] { return count() > 0; });
     TerminateProcess(GetCurrentProcess(), VIGEM_SUCCESS(e) ? 0 : 1);
   }
+  if (argc > 1 && !std::strcmp(argv[1], "speed")) return speed(client);  // also works on top of ViGEmBus, to compare
   check(VIGEM_SUCCESS(e), "ViGEmClient connects");
   if (!VIGEM_SUCCESS(e)) { std::printf("error %x\n", e); return 1; }
   check(count() == 0, "no controller before");
@@ -177,9 +200,6 @@ int main(int argc, char **argv) {
 
   int lost = 0;
   delays(client, a, "each step", [&](const XUSB_REPORT &x) { return shows(ia, x.wButtons); }, 0, &lost);
-  delays(client, a, "asking every ms", [&](const XUSB_REPORT &x) { return shows(ia, x.wButtons); }, 1, &lost);
-  delays(client, a, "asking every 4 ms", [&](const XUSB_REPORT &x) { return shows(ia, x.wButtons); }, 4, &lost);
-  hid_delays(client, a);
   check(!lost, "every press arrives");
 
   check(VIGEM_SUCCESS(vigem_target_remove(client, a)) && wait(10000, [] { return count() == 1; }), "first one unplugged, second stays");

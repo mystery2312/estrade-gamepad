@@ -62,11 +62,23 @@ jobs:
           if (Get-ChildItem Cert:\LocalMachine\My | Where-Object Subject -like '*Estrade*') { throw 'The private key is still there.' }
       - name: Real controllers, seen by XInput
         run: ./tests/windows.exe; exit $LASTEXITCODE
+      - name: Speed
+        if: matrix.arch == 'arm64'
+        run: ./tests/windows.exe speed
       - name: Remove
         run: |
           ./EstradeGamepad/driver.ps1 remove
           $left = @(Get-ChildItem Cert:\LocalMachine\Root, Cert:\LocalMachine\TrustedPublisher | Where-Object Subject -like '*Estrade*').Count
           if ($left -or (./EstradeGamepad/driver.ps1 state) -ne 'absent') { throw 'Something was left behind.' }
+      - name: Speed of ViGEmBus, to compare
+        if: matrix.arch == 'arm64'
+        continue-on-error: true
+        run: |
+          $f = "$env:RUNNER_TEMP/vigembus.exe"
+          (New-Object Net.WebClient).DownloadFile('https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe', $f)
+          $p = Start-Process $f '/exenoui /qn /norestart' -PassThru; if (-not $p.WaitForExit(90000)) { 'installer still running' }
+          Get-PnpDevice | Where-Object FriendlyName -match 'Virtual Gamepad Emulation' | Format-Table InstanceId, Status
+          ./tests/windows.exe speed
       - name: What Windows says
         if: failure()
         run: |

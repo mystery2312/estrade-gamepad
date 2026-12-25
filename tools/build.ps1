@@ -21,7 +21,7 @@ $cmd = @(
     "call `"$vs\VC\Auxiliary\Build\$(if ($Arch -eq 'x64') { 'vcvars64' } else { 'vcvarsamd64_arm64' }).bat`" $sdk || exit /b 1"
     "cl $common /guard:cf /DUMDF_VERSION_MAJOR=2 /DUMDF_VERSION_MINOR=15 /external:W0 /external:I `"$kits\Include\wdf\umdf\$wdf`" /I `"$root\driver`" /Fo`"$Out\obj\\`" `"$root\driver\driver.cpp`" `"$root\driver\xbox.cpp`" `"$root\driver\report_pump.cpp`" /LD /link /guard:cf /OUT:`"$Out\package\EstradeGamepad.dll`" /IMPLIB:`"$Out\obj\EstradeGamepad.lib`" /EXPORT:FxDriverEntryUm /LIBPATH:`"$kits\Lib\wdf\umdf\$Arch\$wdf`" WdfDriverStubUm.lib VhfUm.lib cfgmgr32.lib ntdll.lib || exit /b 1"
     "cl $common /I `"$root\driver`" /Fo`"$Out\obj\\`" `"$root\tests\logic.cpp`" `"$root\driver\xbox.cpp`" `"$root\driver\report_pump.cpp`" /link /OUT:`"$Out\tests\logic.exe`" || exit /b 1"
-    "cl /nologo /std:c++20 /O2 /MT /EHsc /I `"$root\third_party\ViGEmClient\include`" /I `"$root\driver`" /Fo`"$Out\obj\\`" `"$root\tests\windows.cpp`" `"$root\driver\xbox.cpp`" `"$root\third_party\ViGEmClient\src\ViGEmClient.cpp`" /link /OUT:`"$Out\tests\windows.exe`" setupapi.lib xinput.lib user32.lib cfgmgr32.lib hid.lib || exit /b 1"
+    "cl /nologo /std:c++20 /O2 /MT /EHsc /I `"$root\third_party\ViGEmClient\include`" /I `"$root\driver`" /Fo`"$Out\obj\\`" `"$root\tests\windows.cpp`" `"$root\driver\xbox.cpp`" `"$root\third_party\ViGEmClient\src\ViGEmClient.cpp`" /link /OUT:`"$Out\tests\windows.exe`" setupapi.lib xinput.lib user32.lib cfgmgr32.lib hid.lib winmm.lib || exit /b 1"
 )
 [IO.File]::WriteAllLines("$Out\obj\build.cmd", $cmd)
 & cmd.exe /c "$Out\obj\build.cmd"
