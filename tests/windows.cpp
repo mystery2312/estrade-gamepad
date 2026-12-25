@@ -40,7 +40,11 @@ int main(int argc, char **argv) {
   e = vigem_target_add(client, a);
   check(VIGEM_SUCCESS(e), "first controller added");
   if (!VIGEM_SUCCESS(e)) { std::printf("error %x, %lu\n", e, GetLastError()); return 1; }
-  if (!wait(20000, [] { return count() == 1; })) { check(false, "games see it (XInput)"); return 1; }
+  if (!wait(20000, [] { return count() == 1; })) {
+    check(false, "games see it (XInput)");
+    std::system("powershell -NoProfile -Command \"Get-PnpDevice -PresentOnly | ? InstanceId -match 'VID_045E' | % { $_ | fl InstanceId, FriendlyName, Class, Status, Problem, Service; Get-PnpDeviceProperty $_.InstanceId | ? KeyName -match 'HardwareIds|CompatibleIds|DriverInf|LowerFilters|UpperFilters|Stack|Children' | fl KeyName, Data }\"");
+    return 1;
+  }
   check(true, "games see it (XInput)");
   e = vigem_target_add(client, b);
   check(VIGEM_SUCCESS(e) && wait(20000, [] { return count() == 2; }), "second controller");

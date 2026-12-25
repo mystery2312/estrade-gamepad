@@ -56,7 +56,10 @@ jobs:
       - name: What Windows says
         if: failure()
         run: |
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, ProductType
+          Get-Item "$env:windir\INF\xinputhid.inf", "$env:windir\INF\xusb22.inf", "$env:windir\System32\drivers\xinputhid.sys", "$env:windir\System32\xinput1_4.dll" -ErrorAction SilentlyContinue | Format-Table FullName, Length
+          Get-Content "$env:windir\INF\xinputhid.inf" -ErrorAction SilentlyContinue
           Get-PnpDevice | Where-Object InstanceId -match 'ESTRADE|VID_045E' | Format-List InstanceId, FriendlyName, Status, Problem, Service
-          Get-Content "$env:windir\INF\setupapi.dev.log" -Tail 200
+          Get-Content "$env:windir\INF\setupapi.dev.log" -Tail 60
           Get-WinEvent -LogName 'Microsoft-Windows-DriverFrameworks-UserMode/Operational' -MaxEvents 40 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message
           Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 1, 2 } -MaxEvents 10 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message
