@@ -72,13 +72,23 @@ jobs:
           if ($left -or (./EstradeGamepad/driver.ps1 state) -ne 'absent') { throw 'Something was left behind.' }
       - name: Speed of ViGEmBus, to compare
         if: matrix.arch == 'arm64'
-        continue-on-error: true
         run: |
           $f = "$env:RUNNER_TEMP/vigembus.exe"
           (New-Object Net.WebClient).DownloadFile('https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe', $f)
           $p = Start-Process $f '/exenoui /qn /norestart' -PassThru; if (-not $p.WaitForExit(90000)) { 'installer still running' }
           Get-PnpDevice | Where-Object FriendlyName -match 'Virtual Gamepad Emulation' | Format-Table InstanceId, Status
           ./tests/windows.exe speed
+      - name: Next to ViGEmBus, there and back
+        if: matrix.arch == 'arm64'
+        run: |
+          function Bus { (Get-PnpDevice | Where-Object FriendlyName -match 'Virtual Gamepad Emulation').Status }
+          if ((Bus) -ne 'OK') { throw 'ViGEmBus is not there.' }
+          ./EstradeGamepad/driver.ps1 install
+          if ((Bus) -eq 'OK') { throw 'ViGEmBus should be asleep.' }
+          ./tests/windows.exe speed; if ($LASTEXITCODE) { throw 'Ours does not answer.' }
+          ./EstradeGamepad/driver.ps1 remove
+          if ((Bus) -ne 'OK') { throw 'ViGEmBus did not wake up.' }
+          ./tests/windows.exe speed; if ($LASTEXITCODE) { throw 'ViGEmBus does not answer.' }
       - name: What Windows says
         if: failure()
         run: |
