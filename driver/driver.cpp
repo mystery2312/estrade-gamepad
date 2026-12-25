@@ -17,7 +17,6 @@
 #include <cwchar>
 
 #include "protocol.h"
-#include "report_pump.h"
 #include "xbox.h"
 
 namespace {
@@ -41,8 +40,6 @@ struct slot {
   WDFFILEOBJECT owner;     // null: free
   VHFHANDLE vhf;           // null while closing
   LONG submitting;         // reports being handed to VHF right now
-  report_pump pump;
-  HID_XFER_PACKET packet;
   input_report last;
   rumble motors;
   bool motors_new;
@@ -82,33 +79,6 @@ class gate_guard {
 };
 
 // ---------- towards Windows ----------
-
-// Hands VHF one report if it wants one. Its buffer belongs to the pump until VHF asks for the next.
-void drain(slot *s) {
-  VHFHANDLE vhf = nullptr;
-  {
-    state_guard lock(s->parent);
-    if (!s->vhf) return;
-    report_buffer *next = s->pump.take();
-    if (!next) return;
-    s->packet = {next->data, next->length, next->report_id};
-    vhf = s->vhf;
-    ++s->submitting;
-  }
-  static_cast<void>(VhfReadReportSubmit(vhf, &s->packet));
-  state_guard lock(s->parent);
-  --s->submitting;
-}
-
-void on_ready(PVOID context) {
-  auto *s = static_cast<slot *>(context);
-  {
-    state_guard lock(s->parent);
-    if (!s->vhf) return;
-    s->pump.set_ready();
-  }
-  drain(s);
-}
 
 void on_get_input(PVOID context, VHFOPERATIONHANDLE operation, PVOID, PHID_XFER_PACKET packet) {
   auto *s = static_cast<slot *>(context);
@@ -244,7 +214,6 @@ NTSTATUS plug(device_context *c, WDFFILEOBJECT owner, const plugin_request &in) 
   {
     state_guard lock(c);
     s->owner = owner;
-    s->pump.reset();
     s->last = encode({});
     s->motors = {};
     s->motors_new = false;
@@ -263,7 +232,8 @@ NTSTATUS plug(device_context *c, WDFFILEOBJECT owner, const plugin_request &in) 
   config.InstanceIDLength = static_cast<USHORT>((std::wcslen(s->instance) + 1) * sizeof(wchar_t));
   config.HardwareIDs = const_cast<PWSTR>(k_hardware_ids);
   config.HardwareIDsLength = sizeof(k_hardware_ids);
-  config.EvtVhfReadyForNextReadReport = on_ready;
+  // No EvtVhfReadyForNextReadReport, on purpose: VHF then queues the reports itself. With it, Windows 11's xinputhid.sys
+  // only lets the next report through 110 ms after the last one (measured; tests/windows.cpp checks the delay).
   config.EvtVhfAsyncOperationWriteReport = on_write;
   config.EvtVhfAsyncOperationGetInputReport = on_get_input;
 
@@ -295,18 +265,24 @@ slot *find(device_context *c, ULONG serial, WDFFILEOBJECT owner) {
   return s->owner == owner && s->vhf ? s : nullptr;
 }
 
+// The queue is sequential, so reports leave in the order they came.
 NTSTATUS submit(device_context *c, WDFFILEOBJECT owner, const submit_request &in) {
   slot *s;
+  VHFHANDLE vhf;
+  input_report report = encode(in.report);
   {
     state_guard lock(c);
     s = find(c, in.serial, owner);
     if (!s) return STATUS_ACCESS_DENIED;
-    s->last = encode(in.report);
-    const report_kind kind = s->pump.classify(in.report.buttons, in.report.left_trigger, in.report.right_trigger);
-    s->pump.enqueue(&s->last, sizeof(s->last), k_input_id, kind);
+    s->last = report;
+    vhf = s->vhf;
+    ++s->submitting;  // remove() waits for it before deleting the handle
   }
-  drain(s);
-  return STATUS_SUCCESS;
+  HID_XFER_PACKET packet {reinterpret_cast<PUCHAR>(&report), sizeof(report), k_input_id};
+  const NTSTATUS status = VhfReadReportSubmit(vhf, &packet);
+  state_guard lock(c);
+  --s->submitting;
+  return status;
 }
 
 void on_control(WDFQUEUE queue, WDFREQUEST request, size_t, size_t, ULONG code) {

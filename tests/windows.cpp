@@ -48,7 +48,7 @@ static bool xbox_driver() {
   WIN32_FIND_DATAW d; HANDLE h = FindFirstFileW(f, &d); if (h == INVALID_HANDLE_VALUE) return false; FindClose(h); return true;
 }
 // From the program's order to the moment the other side sees it
-static void delays(PVIGEM_CLIENT client, PVIGEM_TARGET a, const char *what, const std::function<bool(const XUSB_REPORT &)> &seen, DWORD pause, int *lost) {
+static double delays(PVIGEM_CLIENT client, PVIGEM_TARGET a, const char *what, const std::function<bool(const XUSB_REPORT &)> &seen, DWORD pause, int *lost) {
   LARGE_INTEGER f, t0, t1, t2; QueryPerformanceFrequency(&f);
   double order = 0, sum = 0, worst = 0; const int n = 150;
   for (int i = 0; i < n; ++i) {
@@ -62,15 +62,17 @@ static void delays(PVIGEM_CLIENT client, PVIGEM_TARGET a, const char *what, cons
     Sleep(8);  // a hand is not that fast, and a report in flight must not hide the next
   }
   std::printf("     %s: order %.2f ms, seen after %.2f ms on average, %.2f at worst, %d lost\n", what, order / n, sum / n, worst, *lost);
+  return sum / n;
 }
-static void hid_delays(PVIGEM_CLIENT client, PVIGEM_TARGET a) {
+static double hid_delays(PVIGEM_CLIENT client, PVIGEM_TARGET a) {
+  double best = 999;
   for (const auto &path : pads()) {  // the one that moves is ours
     HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
     if (f == INVALID_HANDLE_VALUE) { std::printf("     HID: not opened, %lu\n", GetLastError()); continue; }
     HidD_SetNumInputBuffers(f, 8);
     OVERLAPPED o {}; o.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr); int lost = 0;
     BYTE got[64]; bool pending = false;
-    delays(client, a, "HID", [&](const XUSB_REPORT &r) {
+    const double d = delays(client, a, "HID", [&](const XUSB_REPORT &r) {
       estrade::xusb_report x; std::memcpy(&x, &r, sizeof(x)); const auto want = estrade::encode(x); DWORD n = 0;
       if (!pending) { if (!ReadFile(f, got, sizeof(want), nullptr, &o) && GetLastError() != ERROR_IO_PENDING) return false; pending = true; }
       if (WaitForSingleObject(o.hEvent, 50) != WAIT_OBJECT_0) return false;
@@ -78,16 +80,19 @@ static void hid_delays(PVIGEM_CLIENT client, PVIGEM_TARGET a) {
       return GetOverlappedResult(f, &o, &n, FALSE) && !std::memcmp(got, &want, sizeof(want));
     }, 0, &lost);
     CancelIo(f); DWORD n; if (pending) GetOverlappedResult(f, &o, &n, TRUE); CloseHandle(o.hEvent); CloseHandle(f);
+    if (d < best) best = d;
   }
+  return best;
 }
 // How often XInput gives something new while a stick moves every 4 ms, for 2 seconds
-static void moves(PVIGEM_CLIENT client, PVIGEM_TARGET a, DWORD i) {
+static bool moves(PVIGEM_CLIENT client, PVIGEM_TARGET a, DWORD i) {
   std::atomic<bool> stop {false}; int sent = 0;
   std::thread hand([&] { for (int k = 0; !stop; ++k, ++sent) { XUSB_REPORT r; XUSB_REPORT_INIT(&r); r.sThumbLX = static_cast<SHORT>((k % 60) * 500 + 500); vigem_target_x360_update(client, a, r); Sleep(4); } });
   XINPUT_STATE s {}; SHORT last = 0; int fresh = 0;
   for (const auto end = GetTickCount64() + 2000; GetTickCount64() < end;) if (XInputGetState(i, &s) == ERROR_SUCCESS && s.Gamepad.sThumbLX != last) { last = s.Gamepad.sThumbLX; ++fresh; }
   stop = true; hand.join();
   std::printf("     stick: %d positions sent, %d seen in 2 s\n", sent, fresh);
+  return fresh > sent * 9 / 10;
 }
 static int speed(PVIGEM_CLIENT client) {
   PVIGEM_TARGET a = vigem_target_x360_alloc(); const VIGEM_ERROR e = vigem_target_add(client, a);
@@ -130,7 +135,19 @@ static int as_hid(PVIGEM_CLIENT client, PVIGEM_TARGET a, PVIGEM_TARGET b) {
   estrade::output_report v {estrade::k_output_id, 0x0F, 0, 0, 100, 50, 255, 0, 0}; DWORD n = 0;
   const bool sent = WriteFile(f, &v, sizeof(v), nullptr, &w) || GetLastError() == ERROR_IO_PENDING;
   check(sent && GetOverlappedResult(f, &w, &n, TRUE) && wait(3000, [] { return large == 255 && close(small_, 128, 3); }), "both motors");
-  hid_delays(client, a);
+  check(hid_delays(client, a) < 5, "under 5 ms");
+  {  // twenty reports at once, faster than anyone reads: all there, in order
+    HidD_SetNumInputBuffers(f, 128); HidD_FlushQueue(f); bool all = true;
+    for (int k = 1; k <= 20; ++k) { XUSB_REPORT_INIT(&r); r.wButtons = k & 1 ? XUSB_GAMEPAD_A : 0; r.sThumbLX = static_cast<SHORT>(k * 1000); vigem_target_x360_update(client, a, r); }
+    for (int k = 1; k <= 20 && all; ++k) {
+      estrade::xusb_report x {}; x.buttons = k & 1 ? XUSB_GAMEPAD_A : 0; x.left_x = static_cast<std::int16_t>(k * 1000);
+      const auto want = estrade::encode(x); BYTE got[64] {}; DWORD m = 0;
+      if (!ReadFile(f, got, sizeof(want), nullptr, &o) && GetLastError() != ERROR_IO_PENDING) { all = false; break; }
+      if (WaitForSingleObject(o.hEvent, 1000) != WAIT_OBJECT_0) { CancelIo(f); GetOverlappedResult(f, &o, &m, TRUE); all = false; break; }
+      all = GetOverlappedResult(f, &o, &m, FALSE) && !std::memcmp(got, &want, sizeof(want));
+    }
+    check(all, "twenty reports at once arrive in order");
+  }
   const VIGEM_ERROR e = vigem_target_add(client, b);
   check(VIGEM_SUCCESS(e) && wait(20000, [] { return pads().size() == 2; }), "second controller");
   CloseHandle(f);
@@ -199,7 +216,8 @@ int main(int argc, char **argv) {
   check(wait(3000, [] { return large == 0 && small_ == 0; }), "rumble stops");
 
   int lost = 0;
-  delays(client, a, "each step", [&](const XUSB_REPORT &x) { return shows(ia, x.wButtons); }, 0, &lost);
+  check(delays(client, a, "button", [&](const XUSB_REPORT &x) { return shows(ia, x.wButtons); }, 0, &lost) < 5, "under 5 ms from the order to the game");
+  check(moves(client, a, ia), "a moving stick is followed");
   check(!lost, "every press arrives");
 
   check(VIGEM_SUCCESS(vigem_target_remove(client, a)) && wait(10000, [] { return count() == 1; }), "first one unplugged, second stays");

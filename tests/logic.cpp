@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
-// Everything that needs no Windows: translation of the reports. g++ -std=c++20 -I driver tests/logic.cpp driver/xbox.cpp driver/report_pump.cpp
+// Everything that needs no Windows: translation of the reports. g++ -std=c++20 -I driver tests/logic.cpp driver/xbox.cpp
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
-#include "report_pump.h"
 #include "xbox.h"
 using namespace estrade;
 static int bad = 0;
@@ -46,13 +45,6 @@ int main() {
   }
   check(in == (sizeof(input_report) - 1) * 8 && out == (sizeof(output_report) - 1) * 8, "descriptor matches the structures");
 
-  report_pump p; p.reset();
-  auto send = [&](std::uint16_t b, std::int16_t x) { xusb_report x1 {b, 0, 0, x, 0, 0, 0}; auto e = encode(x1); p.enqueue(&e, sizeof(e), 1, p.classify(b, 0, 0)); };
-  send(0, 1); send(0x1000, 2); send(0, 3); send(0, 4); send(0, 5);
-  check(!p.take(), "nothing leaves before Windows asks");
-  int presses = 0, last = 0;
-  for (;;) { p.set_ready(); auto *b = p.take(); if (!b) break; input_report e; std::memcpy(&e, b->data, sizeof(e)); presses += e.buttons == 1; last = e.left_x - 32768; }
-  check(presses == 1 && last == 5, "a short press is never lost, the last position arrives");
   std::printf("%d failed\n", bad);
   return bad;
 }
