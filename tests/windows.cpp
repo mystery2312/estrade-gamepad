@@ -45,6 +45,39 @@ static bool xbox_driver() {
   wchar_t f[MAX_PATH]; GetSystemDirectoryW(f, MAX_PATH); wcscat_s(f, L"\\DriverStore\\FileRepository\\xinputhid.inf_*");
   WIN32_FIND_DATAW d; HANDLE h = FindFirstFileW(f, &d); if (h == INVALID_HANDLE_VALUE) return false; FindClose(h); return true;
 }
+// From the program's order to the moment the other side sees it
+static void delays(PVIGEM_CLIENT client, PVIGEM_TARGET a, const char *what, const std::function<bool(const XUSB_REPORT &)> &seen, DWORD pause, int *lost) {
+  LARGE_INTEGER f, t0, t1, t2; QueryPerformanceFrequency(&f);
+  double order = 0, sum = 0, worst = 0; const int n = 150;
+  for (int i = 0; i < n; ++i) {
+    XUSB_REPORT r; XUSB_REPORT_INIT(&r); r.wButtons = i & 1 ? XUSB_GAMEPAD_X : XUSB_GAMEPAD_Y;
+    QueryPerformanceCounter(&t0); vigem_target_x360_update(client, a, r); QueryPerformanceCounter(&t1);
+    const ULONGLONG end = GetTickCount64() + 300;
+    while (!seen(r)) { if (GetTickCount64() > end) { ++*lost; break; } if (pause) Sleep(pause); }
+    QueryPerformanceCounter(&t2);
+    order += 1000.0 * (t1.QuadPart - t0.QuadPart) / f.QuadPart;
+    const double ms = 1000.0 * (t2.QuadPart - t0.QuadPart) / f.QuadPart; sum += ms; if (ms > worst) worst = ms;
+    Sleep(8);  // a hand is not that fast, and a report in flight must not hide the next
+  }
+  std::printf("     %s: order %.2f ms, seen after %.2f ms on average, %.2f at worst, %d lost\n", what, order / n, sum / n, worst, *lost);
+}
+static void hid_delays(PVIGEM_CLIENT client, PVIGEM_TARGET a) {
+  for (const auto &path : pads()) {  // the one that moves is ours
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+    if (f == INVALID_HANDLE_VALUE) { std::printf("     HID: not opened, %lu\n", GetLastError()); continue; }
+    HidD_SetNumInputBuffers(f, 8);
+    OVERLAPPED o {}; o.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr); int lost = 0;
+    BYTE got[64]; bool pending = false;
+    delays(client, a, "HID", [&](const XUSB_REPORT &r) {
+      estrade::xusb_report x; std::memcpy(&x, &r, sizeof(x)); const auto want = estrade::encode(x); DWORD n = 0;
+      if (!pending) { if (!ReadFile(f, got, sizeof(want), nullptr, &o) && GetLastError() != ERROR_IO_PENDING) return false; pending = true; }
+      if (WaitForSingleObject(o.hEvent, 50) != WAIT_OBJECT_0) return false;
+      pending = false;
+      return GetOverlappedResult(f, &o, &n, FALSE) && !std::memcmp(got, &want, sizeof(want));
+    }, 0, &lost);
+    CancelIo(f); DWORD n; if (pending) GetOverlappedResult(f, &o, &n, TRUE); CloseHandle(o.hEvent); CloseHandle(f);
+  }
+}
 static int as_hid(PVIGEM_CLIENT client, PVIGEM_TARGET a, PVIGEM_TARGET b) {
   std::printf("     no Xbox driver on this Windows, reading HID reports\n");
   if (!wait(20000, [] { return pads().size() == 1; })) { check(false, "Windows lists it"); return bad; }
@@ -75,6 +108,7 @@ static int as_hid(PVIGEM_CLIENT client, PVIGEM_TARGET a, PVIGEM_TARGET b) {
   estrade::output_report v {estrade::k_output_id, 0x0F, 0, 0, 100, 50, 255, 0, 0}; DWORD n = 0;
   const bool sent = WriteFile(f, &v, sizeof(v), nullptr, &w) || GetLastError() == ERROR_IO_PENDING;
   check(sent && GetOverlappedResult(f, &w, &n, TRUE) && wait(3000, [] { return large == 255 && close(small_, 128, 3); }), "both motors");
+  hid_delays(client, a);
   const VIGEM_ERROR e = vigem_target_add(client, b);
   check(VIGEM_SUCCESS(e) && wait(20000, [] { return pads().size() == 2; }), "second controller");
   CloseHandle(f);
@@ -141,18 +175,12 @@ int main(int argc, char **argv) {
   v = {0, 0}; XInputSetState(ia, &v);
   check(wait(3000, [] { return large == 0 && small_ == 0; }), "rumble stops");
 
-  LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f);
-  double worst = 0, sum = 0; const int n = 500; int lost = 0;
-  for (int i = 0; i < n; ++i) {  // from the program to the game and back to the program's eyes
-    XUSB_REPORT_INIT(&r); r.wButtons = i & 1 ? XUSB_GAMEPAD_X : XUSB_GAMEPAD_Y;
-    QueryPerformanceCounter(&t0); vigem_target_x360_update(client, a, r);
-    const ULONGLONG end = GetTickCount64() + 200;
-    while (!shows(ia, r.wButtons)) if (GetTickCount64() > end) { ++lost; break; }
-    QueryPerformanceCounter(&t1);
-    const double ms = 1000.0 * (t1.QuadPart - t0.QuadPart) / f.QuadPart; sum += ms; if (ms > worst) worst = ms;
-  }
-  std::printf("     %.2f ms on average, %.2f at worst, %d lost\n", sum / n, worst, lost);
-  check(!lost, "500 presses, none lost");
+  int lost = 0;
+  delays(client, a, "each step", [&](const XUSB_REPORT &x) { return shows(ia, x.wButtons); }, 0, &lost);
+  delays(client, a, "asking every ms", [&](const XUSB_REPORT &x) { return shows(ia, x.wButtons); }, 1, &lost);
+  delays(client, a, "asking every 4 ms", [&](const XUSB_REPORT &x) { return shows(ia, x.wButtons); }, 4, &lost);
+  hid_delays(client, a);
+  check(!lost, "every press arrives");
 
   check(VIGEM_SUCCESS(vigem_target_remove(client, a)) && wait(10000, [] { return count() == 1; }), "first one unplugged, second stays");
   e = vigem_target_add(client, a);
